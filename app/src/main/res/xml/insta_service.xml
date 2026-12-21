@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Χωρίς packageNames: χρειαζόμαστε τα window events όλων των εφαρμογών
+     για να ξέρουμε πότε ΦΕΥΓΕΙ ο χρήστης από το Instagram και να κλείνει η κάμερα.
+     Οι κινήσεις εκτελούνται ΜΟΝΟ όταν μπροστά είναι το Instagram (βλ. AppGate). -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:notificationTimeout="100"
+    android:description="@string/service_desc" />
