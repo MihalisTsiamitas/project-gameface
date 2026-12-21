@@ -3,6 +3,9 @@ name: Build Gameface APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,3 +29,17 @@ jobs:
         with:
           name: gameface-apk
           path: Android/app/build/outputs/apk/debug/*.apk
+
+      - name: Publish APK (branch + release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/gameface.apk
+          cd /tmp && rm -rf out && mkdir out && cd out
+          git init -q && git checkout -q -b apk
+          cp /tmp/gameface.apk .
+          git -c user.name=ci -c user.email=ci@local add gameface.apk
+          git -c user.name=ci -c user.email=ci@local commit -qm "APK"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk
+          gh release delete android-apk -y --cleanup-tag -R "$GITHUB_REPOSITORY" || true
+          gh release create android-apk /tmp/gameface.apk -R "$GITHUB_REPOSITORY" -t "Gameface Android APK" -n "Debug build"
