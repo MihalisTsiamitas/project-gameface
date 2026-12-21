@@ -67,8 +67,9 @@ data class Neutral(
 
 /** Υπολογισμός «πόσο έντονη» είναι κάθε κίνηση: ένα νούμερο, θετικό προς την κατεύθυνση της κίνησης. */
 object Features {
-    fun eyeX(s: Signals, p: Profile) = if (p.useIris && s.irisX.isFinite()) s.irisX else s.gazeX
-    fun eyeY(s: Signals, p: Profile) = if (p.useIris && s.irisY.isFinite()) s.irisY else s.gazeY
+    // Δεν ανακατεύουμε πηγές: αν το προφίλ λέει ίριδα και λείπει, το καρέ δεν έχει «μάτια» (NaN).
+    fun eyeX(s: Signals, p: Profile) = if (p.useIris) s.irisX else s.gazeX
+    fun eyeY(s: Signals, p: Profile) = if (p.useIris) s.irisY else s.gazeY
 
     fun value(g: Gesture, s: Signals, n: Neutral, p: Profile): Float {
         val dYaw = (s.yaw - n.yaw) * p.signYaw
