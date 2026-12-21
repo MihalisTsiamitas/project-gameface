@@ -64,7 +64,26 @@ class TouchPlanTest {
 
     @Test fun default_mapping_covers_every_gesture_and_matches_request() {
         for (g in Gesture.values()) assertTrue(g.name, DEFAULT_MAPPING.containsKey(g))
-        assertEquals(Action.STORY_NEXT, DEFAULT_MAPPING[Gesture.HEAD_RIGHT])
+        assertEquals(Action.SMART_NEXT, DEFAULT_MAPPING[Gesture.HEAD_RIGHT])
         assertEquals(Action.SCROLL_DOWN, DEFAULT_MAPPING[Gesture.HEAD_DOWN])
+    }
+}
+
+class MappingTest {
+    @Test fun every_gesture_has_default_and_requested_ones_exist() {
+        for (g in Gesture.values()) org.junit.Assert.assertTrue(g.name, DEFAULT_MAPPING.containsKey(g))
+        org.junit.Assert.assertEquals(Action.SMART_NEXT, DEFAULT_MAPPING[Gesture.HEAD_RIGHT])
+        org.junit.Assert.assertEquals(Action.OPEN_PROFILE, DEFAULT_MAPPING[Gesture.BROWS_UP])
+    }
+
+    @Test fun no_two_gestures_share_a_label() {
+        org.junit.Assert.assertEquals(Gesture.values().size, Gesture.values().map { it.label }.toSet().size)
+        org.junit.Assert.assertEquals(Action.values().size, Action.values().map { it.label }.toSet().size)
+    }
+
+    @Test fun every_calibrated_gesture_has_a_step() {
+        val stepped = Calibrator.Step.values().mapNotNull { it.gesture }.toSet()
+        for (g in Gesture.values()) if (g != Gesture.WINK_LEFT && g != Gesture.WINK_RIGHT)
+            org.junit.Assert.assertTrue(g.name, g in stepped)
     }
 }

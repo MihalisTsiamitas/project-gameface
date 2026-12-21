@@ -25,6 +25,7 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var calib: TextView
     private val prefs by lazy { Prefs.of(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,7 +37,7 @@ class MainActivity : Activity() {
             text = "InstaFace"; textSize = 26f; setTypeface(typeface, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Έλεγχος του Instagram με κεφάλι και μάτια. Δουλεύει ΜΟΝΟ μέσα στο Instagram: " +
+            text = "Έλεγχος του Instagram με κεφάλι, μάτια και εκφράσεις. Δουλεύει ΜΟΝΟ μέσα στο Instagram: " +
                 "η κάμερα ανοίγει όταν μπαίνεις και κλείνει όταν βγαίνεις. Όλα γίνονται τοπικά στο κινητό."
         })
         status = TextView(this).apply { setPadding(0, pad, 0, pad); textSize = 15f }
@@ -53,9 +54,14 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Πάτα ⋮ πάνω δεξιά → «Να επιτρέπονται οι περιορισμένες ρυθμίσεις»", Toast.LENGTH_LONG).show()
         })
         root.addView(button("3. Άνοιγμα Instagram") { openInstagram() })
-        root.addView(button("Βαθμονόμηση (κοίτα ίσια την οθόνη)") {
+        calib = TextView(this).apply { setPadding(0, pad / 2, 0, 0) }
+        root.addView(calib)
+        root.addView(button("⭐ Βαθμονόμηση (45″) – προσαρμόζεται σε σένα") {
+            startActivity(Intent(this, CalibrationActivity::class.java))
+        })
+        root.addView(button("Επανακέντρωση (κοίτα ίσια την οθόνη)") {
             prefs.edit().putLong(Prefs.K_RECAL, System.currentTimeMillis()).apply()
-            Toast.makeText(this, "Θα γίνει μόλις ξαναμπείς στο Instagram", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Έγινε – ισχύει στο Instagram", Toast.LENGTH_SHORT).show()
         })
 
         root.addView(header("Κινήσεις → ενέργειες", pad))
@@ -81,17 +87,15 @@ class MainActivity : Activity() {
             recreate()
         })
 
-        root.addView(header("Ευαισθησία", pad))
-        root.addView(slider("Γωνία κεφαλιού (μοίρες)", Prefs.K_HEAD, 14, 6, 35))
-        root.addView(slider("Όριο ματιών (%) – μεγαλύτερο = λιγότερα λάθη", Prefs.K_GAZE, 45, 20, 85))
-        root.addView(slider("Χρόνος κράτησης (ms)", Prefs.K_HOLD, 250, 100, 800))
-
-        root.addView(header("Αν κάτι πάει ανάποδα", pad))
-        root.addView(toggle("Αντιστροφή κεφάλι αριστερά/δεξιά", Prefs.K_INV_HX))
-        root.addView(toggle("Αντιστροφή κεφάλι πάνω/κάτω", Prefs.K_INV_HY))
-        root.addView(toggle("Αντιστροφή μάτια αριστερά/δεξιά", Prefs.K_INV_EX))
+        root.addView(header("Ρυθμίσεις", pad))
+        root.addView(slider("Ευαισθησία (%) – μεγαλύτερο = πιάνει πιο εύκολα", Prefs.K_SENS, 100, 50, 200))
+        root.addView(slider("Χρόνος κράτησης ματιών/προσώπου (ms)", Prefs.K_HOLD, 250, 100, 800))
+        root.addView(toggle("Δόνηση σε κάθε κίνηση", Prefs.K_HAPTIC, true))
         root.addView(toggle("Εμφάνιση τιμών (debug)", Prefs.K_DEBUG))
         root.addView(toggle("Παύση", Prefs.K_PAUSED))
+        root.addView(button("Διαγραφή βαθμονόμησης") {
+            prefs.edit().remove(Prefs.K_PROFILE).apply(); refreshStatus()
+        })
 
         setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
     }
@@ -111,6 +115,9 @@ class MainActivity : Activity() {
             append(if (svc) "✅ Προσβασιμότητα\n" else "❌ Προσβασιμότητα – πάτα το 2\n")
             append(if (ig) "✅ Instagram εγκατεστημένο" else "⚠️ Δεν βρέθηκε το Instagram")
         }
+        val prof = Prefs.profile(prefs)
+        calib.text = if (prof.calibrated) "✅ Βαθμονομημένο για σένα" + (if (prof.useIris) " (μάτια: ίριδα)" else "")
+        else "⚠️ Χωρίς βαθμονόμηση – κάν' την για καλύτερη ακρίβεια"
     }
 
     private fun serviceEnabled(): Boolean {
@@ -134,8 +141,8 @@ class MainActivity : Activity() {
         text = t; textSize = 18f; setTypeface(typeface, Typeface.BOLD); setPadding(0, pad, 0, pad / 2)
     }
 
-    private fun toggle(t: String, key: String) = Switch(this).apply {
-        text = t; isChecked = prefs.getBoolean(key, false)
+    private fun toggle(t: String, key: String, def: Boolean = false) = Switch(this).apply {
+        text = t; isChecked = prefs.getBoolean(key, def)
         setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean(key, c).apply() }
     }
 

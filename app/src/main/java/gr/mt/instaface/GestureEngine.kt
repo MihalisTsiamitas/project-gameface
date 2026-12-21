@@ -2,127 +2,187 @@ package gr.mt.instaface
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Μετατρέπει τη ροή από Signals σε διακριτές κινήσεις.
- * Καθαρή λογική χωρίς Android: δοκιμάζεται με unit tests.
+ * Μετατρέπει τη ροή από Signals σε διακριτές κινήσεις. Καθαρή λογική, χωρίς Android.
  *
- * Κανόνες αξιοπιστίας:
- *  - Βαθμονόμηση: τα πρώτα CAL_FRAMES καρέ ορίζουν την «ουδέτερη» θέση του κεφαλιού.
- *  - Κεφάλι: πυροδοτεί ΜΙΑ φορά όταν περάσει το όριο και ξαναοπλίζεται μόνο όταν επιστρέψει στο κέντρο.
- *  - Μάτια/πρόσωπο: η συνθήκη πρέπει να κρατήσει holdMs (φιλτράρει γρήγορες ματιές και κανονικά βλεφαρίσματα).
- *  - Τα μάτια αγνοούνται όσο το κεφάλι είναι γυρισμένο (τα μάτια αντισταθμίζουν την περιστροφή).
- *  - Τα μάτια αγνοούνται όσο είναι μισόκλειστα (το βλεφάρισμα μοιάζει με «κάτω»).
- *  - Cooldown μετά από κάθε κίνηση.
- *  - Μικρή αργή διόρθωση της ουδέτερης θέσης όσο το κεφάλι είναι κοντά στο κέντρο.
+ *  - Ουδέτερη θέση: τα πρώτα CAL_FRAMES καρέ σε κάθε είσοδο, με αργή αυτόματη διόρθωση μετά.
+ *  - Όρια: από το προσωπικό Profile (βαθμονόμηση), επί την ευαισθησία.
+ *  - Αυτόματη προσαρμογή: μετρά τον θόρυβο κάθε σήματος όταν δεν κάνεις τίποτα
+ *    και ανεβάζει το όριο (έως +50%) αν η κάμερα/το φως είναι «θορυβώδη».
+ *  - One Euro filter στις γωνίες και στο βλέμμα.
+ *  - Κεφάλι: μία φορά, επανόπλιση μόνο στο κέντρο. Μάτια/πρόσωπο: κράτημα holdMs.
+ *  - Τα μάτια αγνοούνται όταν το κεφάλι είναι γυρισμένο ή τα μάτια μισόκλειστα.
  */
-class GestureEngine(var tuning: Tuning = Tuning()) {
+class GestureEngine(tuning: Tuning = Tuning()) {
 
     companion object {
         const val CAL_FRAMES = 12
         const val LONG_BLINK_MS = 450L
         const val DRIFT = 0.01f
         const val EYES_CLOSED_MAX = 0.35f
+        const val REARM = 0.4f
+        const val NOISE_ALPHA = 0.01f
+        const val NOISE_K = 3f
+        const val MAX_ADAPT = 1.5f
+        private val HEAD = Gesture.values().filter { it.kind == Kind.HEAD }
+        private val EYES = Gesture.values().filter { it.kind == Kind.EYES }
+        private val HELD = listOf(
+            Gesture.LONG_BLINK, Gesture.WINK_LEFT, Gesture.WINK_RIGHT,
+            Gesture.EYES_RIGHT, Gesture.EYES_LEFT, Gesture.EYES_DOWN, Gesture.EYES_UP,
+            Gesture.MOUTH_OPEN, Gesture.SMILE, Gesture.BROWS_UP, Gesture.CHEEK_PUFF,
+        )
     }
 
+    var tuning: Tuning = tuning
+        set(v) {
+            val profileChanged = v.profile != field.profile
+            field = v
+            if (profileChanged) recalibrate()
+        }
+
+    private val fYaw = OneEuro(1f, 0.05f)
+    private val fPitch = OneEuro(1f, 0.05f)
+    private val fRoll = OneEuro(1f, 0.05f)
+    private val fGx = OneEuro(1.5f, 0.6f)
+    private val fGy = OneEuro(1.5f, 0.6f)
+    private val fIx = OneEuro(1.5f, 2f)
+    private val fIy = OneEuro(1.5f, 2f)
+
     private var calibN = 0
-    private var sumYaw = 0f
-    private var sumPitch = 0f
-    var neutralYaw = 0f; private set
-    var neutralPitch = 0f; private set
+    private var sum = FloatArray(5)
+    var neutral = Neutral(); private set
 
     private var headArmed = true
     private val since = HashMap<Gesture, Long>()
     private val fired = HashSet<Gesture>()
+    private val noise = HashMap<Gesture, Float>()
     private var lastFire = Long.MIN_VALUE / 2
+    private var lastActive = 0L
+    private val f = HashMap<Gesture, Float>()
 
-    // Για προβολή στο debug.
+    // Για debug.
     var dx = 0f; private set
     var dy = 0f; private set
     var gx = 0f; private set
     var gy = 0f; private set
+    var lastSignals: Signals? = null; private set
 
     val calibrating: Boolean get() = calibN < CAL_FRAMES
 
     fun recalibrate() {
-        calibN = 0; sumYaw = 0f; sumPitch = 0f
+        calibN = 0; sum = FloatArray(5)
         headArmed = true
         since.clear(); fired.clear()
+        listOf(fYaw, fPitch, fRoll, fGx, fGy, fIx, fIy).forEach { it.reset() }
     }
 
-    /** Όταν χάνεται το πρόσωπο ή κλείνει η κάμερα: τίποτα δεν μένει «μισό». */
     fun reset() {
         since.clear(); fired.clear()
-        headArmed = false // χρειάζεται επιστροφή στο κέντρο πριν την επόμενη κίνηση κεφαλιού
+        headArmed = false
+        listOf(fYaw, fPitch, fRoll, fGx, fGy, fIx, fIy).forEach { it.reset() }
     }
 
-    fun update(t: Long, s: Signals?): Gesture? {
-        if (s == null) { reset(); return null }
-        if (!s.isFinite()) return null
+    fun idleMs(t: Long) = t - lastActive
+
+    /** Το τρέχον όριο (με ευαισθησία και αυτόματη προσαρμογή). */
+    fun threshold(g: Gesture): Float {
+        val base = tuning.profile.threshold(g) * 100f / tuning.sensitivity.coerceIn(30, 300)
+        val n = noise[g] ?: 0f
+        return min(max(base, NOISE_K * n), base * MAX_ADAPT)
+    }
+
+    private fun baseThreshold(g: Gesture) = tuning.profile.threshold(g) * 100f / tuning.sensitivity.coerceIn(30, 300)
+
+    fun update(t: Long, raw: Signals?): Gesture? {
+        if (raw == null) { reset(); return null }
+        if (!raw.finite()) return null
+        val p = tuning.profile
+        val s = raw.copy(
+            yaw = fYaw.filter(raw.yaw, t), pitch = fPitch.filter(raw.pitch, t), roll = fRoll.filter(raw.roll, t),
+            gazeX = fGx.filter(raw.gazeX, t), gazeY = fGy.filter(raw.gazeY, t),
+            irisX = if (raw.irisX.isFinite()) fIx.filter(raw.irisX, t) else Float.NaN,
+            irisY = if (raw.irisY.isFinite()) fIy.filter(raw.irisY, t) else Float.NaN,
+        )
+        lastSignals = s
+        val ex = Features.eyeX(s, p)
+        val ey = Features.eyeY(s, p)
+        val eyeOk = ex.isFinite() && ey.isFinite()
 
         if (calibN < CAL_FRAMES) {
-            sumYaw += s.yaw; sumPitch += s.pitch; calibN++
+            if (!eyeOk) return null
+            sum[0] += s.yaw; sum[1] += s.pitch; sum[2] += s.roll; sum[3] += ex; sum[4] += ey
+            calibN++
             if (calibN == CAL_FRAMES) {
-                neutralYaw = sumYaw / CAL_FRAMES
-                neutralPitch = sumPitch / CAL_FRAMES
+                val k = CAL_FRAMES.toFloat()
+                neutral = Neutral(sum[0] / k, sum[1] / k, sum[2] / k, sum[3] / k, sum[4] / k)
                 headArmed = true
             }
+            lastActive = t
             return null
         }
 
-        val tu = tuning
-        val th = tu.headDeg
-        dx = (s.yaw - neutralYaw) * (if (tu.invertHeadX) -1f else 1f)
-        dy = (s.pitch - neutralPitch) * (if (tu.invertHeadY) -1f else 1f)
-        gx = s.gazeX * (if (tu.invertEyesX) -1f else 1f)
-        gy = s.gazeY
+        for (g in Gesture.values()) f[g] = Features.value(g, s, neutral, p)
+        dx = f.getValue(Gesture.HEAD_RIGHT); dy = f.getValue(Gesture.HEAD_DOWN)
+        gx = f.getValue(Gesture.EYES_RIGHT); gy = f.getValue(Gesture.EYES_UP)
 
-        // Αργή διόρθωση της ουδέτερης θέσης (στάση σώματος που αλλάζει σιγά-σιγά).
-        if (abs(dx) < th * 0.3f && abs(dy) < th * 0.3f) {
-            neutralYaw += DRIFT * (s.yaw - neutralYaw)
-            neutralPitch += DRIFT * (s.pitch - neutralPitch)
+        val headNeutral = HEAD.all { f.getValue(it) < REARM * baseThreshold(it) }
+        val eyesCentered = EYES.all { f.getValue(it) < REARM * baseThreshold(it) }
+
+        // Αργή διόρθωση ουδέτερης θέσης.
+        if (HEAD.all { f.getValue(it) < 0.3f * baseThreshold(it) }) {
+            neutral = neutral.copy(
+                yaw = neutral.yaw + DRIFT * (s.yaw - neutral.yaw),
+                pitch = neutral.pitch + DRIFT * (s.pitch - neutral.pitch),
+                roll = neutral.roll + DRIFT * (s.roll - neutral.roll),
+            )
+        }
+        if (eyeOk && eyesCentered && headNeutral) {
+            neutral = neutral.copy(eyeX = neutral.eyeX + DRIFT * (ex - neutral.eyeX), eyeY = neutral.eyeY + DRIFT * (ey - neutral.eyeY))
         }
 
-        val headNeutral = abs(dx) < th * 0.4f && abs(dy) < th * 0.4f
-        if (headNeutral) headArmed = true
-        val cooling = t - lastFire < tu.cooldownMs
+        // Θόρυβος ανά σήμα, μόνο όσο δεν γίνεται κίνηση.
+        var anyActive = !headNeutral
+        for (g in Gesture.values()) {
+            val v = f.getValue(g)
+            val base = baseThreshold(g)
+            if (v > 0.5f * base) anyActive = true
+            else if (g.kind != Kind.EYES || eyeOk) {
+                val n0 = noise[g] ?: 0f
+                noise[g] = n0 + NOISE_ALPHA * (abs(v) - n0)
+            }
+        }
+        if (anyActive) lastActive = t
 
+        if (headNeutral) headArmed = true
+        val cooling = t - lastFire < tuning.cooldownMs
+        val enabled = tuning.enabled
         var out: Gesture? = null
 
-        // 1) Κεφάλι (προτεραιότητα).
+        // 1) Κεφάλι: η πιο έντονη κατεύθυνση.
         if (headArmed && !cooling) {
-            val g = when {
-                abs(dx) >= abs(dy) && dx > th -> Gesture.HEAD_RIGHT
-                abs(dx) >= abs(dy) && dx < -th -> Gesture.HEAD_LEFT
-                abs(dy) > abs(dx) && dy > th -> Gesture.HEAD_DOWN
-                abs(dy) > abs(dx) && dy < -th -> Gesture.HEAD_UP
-                else -> null
-            }
-            if (g != null) {
+            val best = HEAD.filter { f.getValue(it) > threshold(it) }
+                .maxByOrNull { f.getValue(it) / threshold(it) }
+            if (best != null) {
                 headArmed = false
-                if (g in tu.enabled) out = g
+                if (best in enabled) out = best
             }
         }
 
-        // 2) Κινήσεις που πρέπει να «κρατήσουν».
+        // 2) Κινήσεις που κρατάνε.
         val eyesOpen = (s.blinkL + s.blinkR) / 2f < EYES_CLOSED_MAX
-        val eyesUsable = headNeutral && eyesOpen
+        val eyesUsable = headNeutral && eyesOpen && eyeOk
+        val bestEye = EYES.maxByOrNull { f.getValue(it) / threshold(it) }
         for (g in HELD) {
-            val active = g in tu.enabled && when (g) {
-                Gesture.EYES_RIGHT -> eyesUsable && gx > tu.gaze
-                Gesture.EYES_LEFT -> eyesUsable && gx < -tu.gaze
-                Gesture.EYES_UP -> eyesUsable && gy > tu.gaze
-                Gesture.EYES_DOWN -> eyesUsable && gy < -tu.gaze
-                Gesture.LONG_BLINK -> s.blinkL > 0.5f && s.blinkR > 0.5f
-                Gesture.WINK_LEFT -> s.blinkL > 0.6f && s.blinkR < 0.25f
-                Gesture.WINK_RIGHT -> s.blinkR > 0.6f && s.blinkL < 0.25f
-                Gesture.MOUTH_OPEN -> s.jaw > 0.45f
-                Gesture.SMILE -> s.smile > 0.6f
-                else -> false
+            val v = f.getValue(g)
+            val active = g in enabled && v > threshold(g) && when (g.kind) {
+                Kind.EYES -> eyesUsable && g == bestEye
+                else -> if (g == Gesture.BROWS_UP) headNeutral else true
             }
             if (!active) { since.remove(g); fired.remove(g); continue }
             val start = since.getOrPut(g) { t }
-            val need = if (g == Gesture.LONG_BLINK) max(LONG_BLINK_MS, tu.holdMs) else tu.holdMs
+            val need = if (g == Gesture.LONG_BLINK) max(LONG_BLINK_MS, tuning.holdMs) else tuning.holdMs
             if (out == null && !cooling && g !in fired && t - start >= need) {
                 out = g
                 fired += g
@@ -133,11 +193,6 @@ class GestureEngine(var tuning: Tuning = Tuning()) {
         return out
     }
 
-    private val HELD = listOf(
-        Gesture.LONG_BLINK, Gesture.WINK_LEFT, Gesture.WINK_RIGHT,
-        Gesture.EYES_RIGHT, Gesture.EYES_LEFT, Gesture.EYES_DOWN, Gesture.EYES_UP,
-        Gesture.MOUTH_OPEN, Gesture.SMILE,
-    )
-
-    private fun Signals.isFinite() = listOf(yaw, pitch, gazeX, gazeY, blinkL, blinkR, jaw, smile).all { it.isFinite() }
+    private fun Signals.finite() = listOf(yaw, pitch, roll, gazeX, gazeY, blinkL, blinkR, jaw, smile, brows, puff)
+        .all { it.isFinite() }
 }

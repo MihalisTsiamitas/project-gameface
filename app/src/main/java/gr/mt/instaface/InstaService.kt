@@ -8,15 +8,20 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -41,10 +46,13 @@ class InstaService : AccessibilityService(), LifecycleOwner,
     private var bubbleShown = false
     private var active = false
     private var paused = false
+    private var haptic = true
     private var faceSeen = false
+    private var faceSmall = false
     private var lastText = ""
     private var lastBubbleAt = 0L
     private var lastActionText = ""
+    private var lastActionAt = 0L
     private var lastEventPkg: CharSequence? = null
 
     override fun onServiceConnected() {
@@ -85,6 +93,7 @@ class InstaService : AccessibilityService(), LifecycleOwner,
         mapping = Prefs.mapping(prefs)
         engine.tuning = Prefs.tuning(prefs, mapping)
         paused = prefs.getBoolean(Prefs.K_PAUSED, false)
+        haptic = prefs.getBoolean(Prefs.K_HAPTIC, true)
     }
 
     // ---------- Μόνο Instagram ----------
@@ -107,7 +116,6 @@ class InstaService : AccessibilityService(), LifecycleOwner,
             )
         }
         if (out.none { it.isApp && it.pkg != null }) {
-            // Εφεδρεία αν δεν πάρουμε λίστα παραθύρων.
             val pkg = rootInActiveWindow?.packageName?.toString() ?: lastEventPkg?.toString()
             return out + AppGate.Win(pkg, isApp = true, focused = true)
         }
@@ -125,6 +133,7 @@ class InstaService : AccessibilityService(), LifecycleOwner,
         if (want && !active) {
             active = true
             engine.recalibrate()
+            tracker.minIntervalMs = 0
             tracker.start()
         } else if (!want && active) {
             active = false
@@ -142,7 +151,11 @@ class InstaService : AccessibilityService(), LifecycleOwner,
     private fun onFrame(s: Signals?) {
         if (!active) return
         faceSeen = s != null
-        val g = engine.update(SystemClock.uptimeMillis(), s)
+        faceSmall = s != null && s.faceSize in 0.01f..0.18f
+        val now = SystemClock.uptimeMillis()
+        val g = engine.update(now, s)
+        // Μπαταρία: 15 fps όταν είσαι ακίνητος για >4s, πλήρη ταχύτητα με την πρώτη κίνηση.
+        tracker.minIntervalMs = if (s != null && engine.idleMs(now) > 4000) 66L else 0L
         if (g != null) {
             val a = mapping[g] ?: Action.NONE
             if (!paused || a == Action.TOGGLE_PAUSE) perform(g, a)
@@ -150,27 +163,72 @@ class InstaService : AccessibilityService(), LifecycleOwner,
         updateBubble(force = g != null)
     }
 
-    private fun perform(g: Gesture, a: Action) {
+    private fun perform(g: Gesture, requested: Action) {
         // Δεύτερος έλεγχος: ποτέ άγγιγμα εκτός Instagram.
-        val pkg = rootInActiveWindow?.packageName
-        if (!AppGate.mayDispatch(pkg)) { scheduleCheck(); return }
+        val root = rootInActiveWindow
+        if (!AppGate.mayDispatch(root?.packageName)) { scheduleCheck(); return }
 
         val (w, h) = screenSize()
-        when (val plan = TouchPlan.forAction(a, w, h)) {
+        val tree = if (IgScreen.needsTree(requested)) snapshot(root) else null
+        val screen = if (tree != null) IgScreen.detect(tree) else IgScreen.Screen.OTHER
+        val a = IgScreen.resolveSmart(requested, screen)
+
+        var ok = true
+        if (IgScreen.needsTree(a)) {
+            val pt = IgScreen.target(a, tree, screen, w, h)
+            if (pt == null) ok = false else tap(pt.first, pt.second)
+        } else when (val plan = TouchPlan.forAction(a, w, h)) {
             is Plan.Nothing -> return
             is Plan.Back -> performGlobalAction(GLOBAL_ACTION_BACK)
             is Plan.TogglePause -> prefs.edit().putBoolean(Prefs.K_PAUSED, !paused).apply()
-            is Plan.Touch -> {
-                val b = GestureDescription.Builder()
-                for (st in plan.strokes) {
-                    val path = Path().apply { moveTo(st.x1, st.y1); lineTo(st.x2, st.y2) }
-                    b.addStroke(GestureDescription.StrokeDescription(path, st.startMs, st.durMs))
-                }
-                dispatchGesture(b.build(), null, null)
-            }
+            is Plan.Touch -> dispatch(plan.strokes)
         }
-        lastActionText = "${g.label} → ${a.label}"
+        lastActionText = if (ok) "${g.label} → ${a.label}" else "${a.label}: δεν βρέθηκε εδώ"
+        lastActionAt = SystemClock.uptimeMillis()
+        if (ok) buzz()
     }
+
+    private fun tap(x: Float, y: Float) = dispatch(listOf(Stroke(x, y, x, y, 0, 40)))
+
+    private fun dispatch(strokes: List<Stroke>) {
+        val b = GestureDescription.Builder()
+        for (st in strokes) {
+            val path = Path().apply { moveTo(st.x1, st.y1); lineTo(st.x2, st.y2) }
+            b.addStroke(GestureDescription.StrokeDescription(path, st.startMs, st.durMs))
+        }
+        dispatchGesture(b.build(), null, null)
+    }
+
+    /** Αντίγραφο του δέντρου του Instagram (με όριο για ταχύτητα). */
+    private fun snapshot(root: AccessibilityNodeInfo?): UiNode? {
+        if (root == null) return null
+        var budget = 1500
+        val rect = Rect()
+        fun conv(n: AccessibilityNodeInfo?, depth: Int): UiNode? {
+            if (n == null || budget-- <= 0 || depth > 40) return null
+            n.getBoundsInScreen(rect)
+            val kids = ArrayList<UiNode>()
+            for (i in 0 until n.childCount) conv(n.getChild(i), depth + 1)?.let { kids += it }
+            return UiNode(
+                id = n.viewIdResourceName, desc = n.contentDescription?.toString(), text = n.text?.toString(),
+                clickable = n.isClickable, l = rect.left, t = rect.top, r = rect.right, b = rect.bottom, children = kids,
+            )
+        }
+        return try { conv(root, 0) } catch (_: Throwable) { null }
+    }
+
+    private fun buzz() {
+        if (!haptic) return
+        try {
+            val v: Vibrator = if (Build.VERSION.SDK_INT >= 31)
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            else legacyVibrator()
+            v.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Throwable) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyVibrator() = getSystemService(VIBRATOR_SERVICE) as Vibrator
 
     private fun screenSize(): Pair<Int, Int> {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -221,17 +279,22 @@ class InstaService : AccessibilityService(), LifecycleOwner,
         val now = SystemClock.uptimeMillis()
         if (!force && now - lastBubbleAt < 200) return
         lastBubbleAt = now
+        val recent = now - lastActionAt < 2500 && lastActionText.isNotEmpty()
         val state = when {
             !camOk -> "χρειάζεται άδεια κάμερας"
             paused -> "⏸ σε παύση (πάτα εδώ)"
             !active -> "εκτός (πληκτρολόγιο;)"
-            engine.calibrating -> "βαθμονόμηση… κοίτα ίσια"
+            engine.calibrating -> "κοίτα ίσια…"
             !faceSeen -> "δεν βλέπω πρόσωπο"
-            else -> "● " + lastActionText.ifEmpty { "έτοιμο" }
+            recent -> "● $lastActionText"
+            faceSmall -> "● πλησίασε λίγο"
+            !engine.tuning.profile.calibrated -> "● έτοιμο (κάνε βαθμονόμηση για καλύτερη ακρίβεια)"
+            else -> "● έτοιμο"
         }
         val dbg = if (prefs.getBoolean(Prefs.K_DEBUG, false))
-            String.format(Locale.US, "\nκεφ x%+.0f y%+.0f  μάτ x%+.2f y%+.2f %s",
-                engine.dx, engine.dy, engine.gx, engine.gy, if (tracker.usingGpu) "GPU" else "CPU")
+            String.format(Locale.US, "\nκεφ %+.0f/%+.0f  μάτια %+.2f/%+.2f  %s%s",
+                engine.dx, engine.dy, engine.gx, engine.gy,
+                if (tracker.usingGpu) "GPU" else "CPU", if (tracker.minIntervalMs > 0) " eco" else "")
         else ""
         val text = "👁 $state$dbg"
         if (text != lastText) { v.text = text; lastText = text }

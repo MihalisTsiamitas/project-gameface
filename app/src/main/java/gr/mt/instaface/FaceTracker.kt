@@ -32,6 +32,11 @@ class FaceTracker(
     private val owner: LifecycleOwner,
     private val onFrame: (Signals?, Long) -> Unit,
 ) {
+    /** Προαιρετική προεπισκόπηση (μόνο στη βαθμονόμηση). */
+    var preview: androidx.camera.view.PreviewView? = null
+    /** Ελάχιστο διάστημα ανάμεσα σε καρέ (εξοικονόμηση μπαταρίας όταν δεν κουνιέσαι). */
+    @Volatile var minIntervalMs = 0L
+    private var lastProcessed = 0L
     private val exec = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     @Volatile private var landmarker: FaceLandmarker? = null
@@ -100,7 +105,13 @@ class FaceTracker(
                     .build()
                 analysis.setAnalyzer(exec, ::analyze)
                 p.unbindAll()
-                p.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                val pv = preview
+                if (pv != null) {
+                    val prev = androidx.camera.core.Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
+                    p.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, prev, analysis)
+                } else {
+                    p.bindToLifecycle(owner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "camera start failed", t); running = false
             }
@@ -121,7 +132,9 @@ class FaceTracker(
 
     private fun analyze(img: ImageProxy) {
         val lm = landmarker
-        if (!running || lm == null || !busy.compareAndSet(false, true)) { img.close(); return }
+        val now = SystemClock.uptimeMillis()
+        if (!running || lm == null || now - lastProcessed < minIntervalMs || !busy.compareAndSet(false, true)) { img.close(); return }
+        lastProcessed = now
         try {
             val bmp = img.toBitmap()
             val rot = img.imageInfo.rotationDegrees
@@ -146,7 +159,10 @@ class FaceTracker(
         val mats = r.facialTransformationMatrixes().orElse(null)?.firstOrNull()
         val map = HashMap<String, Float>(64)
         for (c in shapes) map[c.categoryName()] = c.score()
-        return FaceMath.signals(map, mats)
+        val lms = r.faceLandmarks().firstOrNull()
+        val iris = if (lms != null) FaceMath.iris({ lms[it].x() }, { lms[it].y() }, lms.size) else null
+        val size = if (lms != null) FaceMath.faceSize({ lms[it].x() }, lms.size) else 0.4f
+        return FaceMath.signals(map, mats, iris, size)
     }
 
     companion object { private const val TAG = "FaceTracker" }

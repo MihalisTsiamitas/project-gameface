@@ -26,6 +26,12 @@ object TouchPlan {
             // Το δάχτυλο πάει προς τα πάνω => το περιεχόμενο πάει στο επόμενο.
             Action.SCROLL_DOWN -> Plan.Touch(listOf(Stroke(cx, h * 0.72f, cx, h * 0.28f, 0, 220)))
             Action.SCROLL_UP -> Plan.Touch(listOf(Stroke(cx, h * 0.28f, cx, h * 0.72f, 0, 220)))
+            // Χωρίς γνώση της οθόνης: «επόμενο» = scroll.
+            Action.SMART_NEXT -> forAction(Action.SCROLL_DOWN, w, h)
+            Action.SMART_PREV -> forAction(Action.SCROLL_UP, w, h)
+            // Αυτά βρίσκουν το κουμπί στο Instagram (IgScreen).
+            Action.OPEN_PROFILE, Action.COMMENTS, Action.SAVE, Action.SHARE,
+            Action.FOLLOW, Action.MUTE, Action.HOME -> Plan.Nothing
         }
     }
 

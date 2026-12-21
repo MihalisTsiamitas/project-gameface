@@ -11,7 +11,7 @@ class GestureEngineTest {
         val s = Sim()
         repeat(GestureEngine.CAL_FRAMES) { assertNull(s.frame(s.neutral(30f, 0f))) }
         assertFalse(s.engine.calibrating)
-        assertEquals(30f, s.engine.neutralYaw, 0.01f)
+        assertEquals(30f, s.engine.neutral.yaw, 0.01f)
     }
 
     @Test fun head_right_fires_once_while_held() {
@@ -54,13 +54,13 @@ class GestureEngineTest {
     }
 
     @Test fun invert_head_x_swaps_left_and_right() {
-        val s = sim(Tuning(invertHeadX = true))
+        val s = sim(Tuning(profile = Profile(signYaw = -1f)))
         s.run(300) { s.neutral(yaw = 25f) }
         assertEquals(listOf(Gesture.HEAD_LEFT), s.fired)
     }
 
     @Test fun invert_head_y_swaps_up_and_down() {
-        val s = sim(Tuning(invertHeadY = true))
+        val s = sim(Tuning(profile = Profile(signPitch = -1f)))
         s.run(300) { s.neutral(pitch = 25f) }
         assertEquals(listOf(Gesture.HEAD_UP), s.fired)
     }
