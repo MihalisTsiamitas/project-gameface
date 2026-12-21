@@ -31,7 +31,7 @@ jobs:
               r=ET.parse(p).getroot()
               t+=int(r.get('tests'));f+=int(r.get('failures'));e+=int(r.get('errors'));s+=int(r.get('skipped'))
               for c in r.iter('testcase'):
-                  bad=c.find('failure') or c.find('error')
+                  bad=c.find('failure') if c.find('failure') is not None else c.find('error')
                   print(('FAIL ' if bad is not None else 'ok   ')+c.get('classname').split('.')[-1]+'.'+c.get('name'))
                   if bad is not None: print(bad.get('message'))
           print(f'TOTAL tests={t} failures={f} errors={e} skipped={s}')
