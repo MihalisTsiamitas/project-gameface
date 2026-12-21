@@ -103,3 +103,20 @@ class V2EngineTest {
         assertFalse(e.calibrating)
     }
 }
+
+class EyeCalibrationTest {
+    @Test fun head_works_even_if_iris_never_seen() {
+        val s = Sim(GestureEngine(Tuning(profile = Profile(useIris = true)))); s.calibrate()
+        s.run(400) { s.neutral(yaw = 25f) }
+        org.junit.Assert.assertEquals(listOf(Gesture.HEAD_RIGHT), s.fired)
+    }
+
+    @Test fun eye_neutral_learned_later_when_iris_appears() {
+        val p = Profile(useIris = true, thresholds = Profile.DEFAULT_THRESHOLDS + (Gesture.EYES_RIGHT to 0.06f))
+        val s = Sim(GestureEngine(Tuning(profile = p))); s.calibrate()   // χωρίς ίριδα
+        s.run(600) { s.neutral().copy(irisX = 0.05f, irisY = 0f) }       // εμφανίζεται, νέο κέντρο 0.05
+        org.junit.Assert.assertTrue(s.fired.isEmpty())
+        s.run(500) { s.neutral().copy(irisX = 0.17f, irisY = 0f) }
+        org.junit.Assert.assertEquals(listOf(Gesture.EYES_RIGHT), s.fired)
+    }
+}

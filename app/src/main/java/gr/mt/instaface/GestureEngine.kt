@@ -51,6 +51,7 @@ class GestureEngine(tuning: Tuning = Tuning()) {
     private val fIy = OneEuro(1.5f, 2f)
 
     private var calibN = 0
+    private var eyeN = 0
     private var sum = FloatArray(5)
     var neutral = Neutral(); private set
 
@@ -72,7 +73,7 @@ class GestureEngine(tuning: Tuning = Tuning()) {
     val calibrating: Boolean get() = calibN < CAL_FRAMES
 
     fun recalibrate() {
-        calibN = 0; sum = FloatArray(5)
+        calibN = 0; eyeN = 0; sum = FloatArray(5)
         headArmed = true
         since.clear(); fired.clear()
         listOf(fYaw, fPitch, fRoll, fGx, fGy, fIx, fIy).forEach { it.reset() }
@@ -110,18 +111,23 @@ class GestureEngine(tuning: Tuning = Tuning()) {
         val ey = Features.eyeY(s, p)
         val eyeOk = ex.isFinite() && ey.isFinite()
 
+        // Τα μάτια βαθμονομούνται χωριστά: αν λείπει η ίριδα, το κεφάλι δουλεύει κανονικά.
+        if (eyeOk && eyeN < CAL_FRAMES) {
+            sum[3] += ex; sum[4] += ey; eyeN++
+            if (eyeN == CAL_FRAMES) neutral = neutral.copy(eyeX = sum[3] / CAL_FRAMES, eyeY = sum[4] / CAL_FRAMES)
+        }
         if (calibN < CAL_FRAMES) {
-            if (!eyeOk) return null
-            sum[0] += s.yaw; sum[1] += s.pitch; sum[2] += s.roll; sum[3] += ex; sum[4] += ey
+            sum[0] += s.yaw; sum[1] += s.pitch; sum[2] += s.roll
             calibN++
             if (calibN == CAL_FRAMES) {
                 val k = CAL_FRAMES.toFloat()
-                neutral = Neutral(sum[0] / k, sum[1] / k, sum[2] / k, sum[3] / k, sum[4] / k)
+                neutral = neutral.copy(yaw = sum[0] / k, pitch = sum[1] / k, roll = sum[2] / k)
                 headArmed = true
             }
             lastActive = t
             return null
         }
+        val eyesReady = eyeOk && eyeN >= CAL_FRAMES
 
         for (g in Gesture.values()) f[g] = Features.value(g, s, neutral, p)
         dx = f.getValue(Gesture.HEAD_RIGHT); dy = f.getValue(Gesture.HEAD_DOWN)
@@ -138,7 +144,7 @@ class GestureEngine(tuning: Tuning = Tuning()) {
                 roll = neutral.roll + DRIFT * (s.roll - neutral.roll),
             )
         }
-        if (eyeOk && eyesCentered && headNeutral) {
+        if (eyesReady && eyesCentered && headNeutral) {
             neutral = neutral.copy(eyeX = neutral.eyeX + DRIFT * (ex - neutral.eyeX), eyeY = neutral.eyeY + DRIFT * (ey - neutral.eyeY))
         }
 
@@ -148,7 +154,7 @@ class GestureEngine(tuning: Tuning = Tuning()) {
             val v = f.getValue(g)
             val base = baseThreshold(g)
             if (v > 0.5f * base) anyActive = true
-            else if (g.kind != Kind.EYES || eyeOk) {
+            else if (g.kind != Kind.EYES || eyesReady) {
                 val n0 = noise[g] ?: 0f
                 noise[g] = n0 + NOISE_ALPHA * (abs(v) - n0)
             }
@@ -172,7 +178,7 @@ class GestureEngine(tuning: Tuning = Tuning()) {
 
         // 2) Κινήσεις που κρατάνε.
         val eyesOpen = (s.blinkL + s.blinkR) / 2f < EYES_CLOSED_MAX
-        val eyesUsable = headNeutral && eyesOpen && eyeOk
+        val eyesUsable = headNeutral && eyesOpen && eyesReady
         val bestEye = EYES.maxByOrNull { f.getValue(it) / threshold(it) }
         for (g in HELD) {
             val v = f.getValue(g)
